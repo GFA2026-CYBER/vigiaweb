@@ -188,7 +188,7 @@ def index():
         ip_cliente = request.headers.get("X-Forwarded-For", request.remote_addr).split(",")[0].strip()
 
         if not ip_permitida_rate_limit(ip_cliente):
-            flash("Has alcanzado el límite de 5 alertas por hora. Espera un poco antes de añadir más.")
+            flash("Has alcanzado el límite de 5 alertas por hora. Espera un poco antes de añadir más.", "warning")
             return redirect(url_for("index"))
 
         url = request.form.get("url", "").strip()
@@ -199,15 +199,15 @@ def index():
             url = "https://" + url
 
         if not es_url_segura(url):
-            flash("Por seguridad, esa dirección web no está permitida o no existe.")
+            flash("Por seguridad, esa dirección web no está permitida o no existe.", "warning")
             return redirect(url_for("index"))
 
         if len(palabra) < 3 or len(palabra) > 80:
-            flash("La palabra clave debe tener entre 3 y 80 caracteres.")
+            flash("La palabra clave debe tener entre 3 y 80 caracteres.", "warning")
             return redirect(url_for("index"))
 
         if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email) or len(email) > 120:
-            flash("Introduce un correo electrónico válido.")
+            flash("Introduce un correo electrónico válido.", "warning")
             return redirect(url_for("index"))
 
         conn = sqlite3.connect(DB_PATH)
@@ -217,7 +217,7 @@ def index():
 
         if activas >= MAX_TAREAS_GLOBALES:
             conn.close()
-            flash("El servidor está al máximo de capacidad ahora mismo. Inténtalo más tarde.")
+            flash("El servidor está al máximo de capacidad ahora mismo. Inténtalo más tarde.", "warning")
             return redirect(url_for("index"))
 
         c.execute(
@@ -226,31 +226,5 @@ def index():
         )
         conn.commit()
         conn.close()
-        flash("Vigilancia añadida. Recibirás un correo en cuanto aparezca.")
-        return redirect(url_for("index"))
-
-    conn = sqlite3.connect(DB_PATH)
-    c = conn.cursor()
-    c.execute("SELECT id, url, palabra_clave, email, estado FROM tareas ORDER BY id DESC")
-    tareas = c.fetchall()
-    conn.close()
-    return render_template("index.html", tareas=tareas)
-
-
-@app.route("/eliminar/<int:tarea_id>", methods=["POST"])
-def eliminar(tarea_id):
-    conn = sqlite3.connect(DB_PATH)
-    c = conn.cursor()
-    c.execute("DELETE FROM tareas WHERE id = ?", (tarea_id,))
-    conn.commit()
-    conn.close()
-    return redirect(url_for("index"))
-
-
-init_db()
-hilo = threading.Thread(target=revisar_webs, daemon=True)
-hilo.start()
-
-if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 5000))
-    app.run(host="0.0.0.0", port=port)
+        flash("Vigilancia añadida. Recibirás un correo en cuanto aparezca.", "success")
+        return redirect(url_
