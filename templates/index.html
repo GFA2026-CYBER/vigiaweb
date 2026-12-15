@@ -16,7 +16,8 @@
         input:focus { outline: none; border-color: #38bdf8; }
         button.btn-primary { width: 100%; padding: 14px; background: #0284c7; color: white; border: none; border-radius: 8px; font-size: 16px; font-weight: bold; cursor: pointer; }
         button.btn-primary:hover { background: #0369a1; }
-        .flash { background: #065f46; color: #a7f3d0; padding: 12px; border-radius: 8px; margin-bottom: 16px; text-align: center; }
+        .flash-success { background: #065f46; color: #a7f3d0; border: 1px solid #10b981; padding: 12px; border-radius: 8px; margin-bottom: 16px; text-align: center; }
+        .flash-warning { background: #78350f; color: #fde68a; border: 1px solid #f59e0b; padding: 12px; border-radius: 8px; margin-bottom: 16px; text-align: center; }
         .tarea { display: flex; justify-content: space-between; align-items: center; padding: 14px 0; border-bottom: 1px solid #334155; gap: 12px; }
         .tarea:last-child { border-bottom: none; }
         .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; background: #334155; color: #38bdf8; margin-top: 4px; }
@@ -30,10 +31,10 @@
             <p class="sub">Monitoriza cualquier página web y recibe un aviso inmediato en tu correo</p>
         </header>
 
-        {% with messages = get_flashed_messages() %}
+        {% with messages = get_flashed_messages(with_categories=true) %}
           {% if messages %}
-            {% for msg in messages %}
-              <div class="flash">{{ msg }}</div>
+            {% for category, msg in messages %}
+              <div class="flash-{{ category }}">{{ msg }}</div>
             {% endfor %}
           {% endif %}
         {% endwith %}
