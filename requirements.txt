@@ -3,3 +3,4 @@ requests
 beautifulsoup4
 gunicorn
 apscheduler
+psycopg2-binary
