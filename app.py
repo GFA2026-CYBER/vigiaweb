@@ -373,6 +373,79 @@ def estado():
     )
 
 
+@app.route("/comprobar", methods=["GET", "POST"])
+def comprobar():
+    resultado = None
+    url = ""
+    palabra = ""
+
+    if request.method == "POST":
+        url = request.form.get("url", "").strip()
+        palabra = request.form.get("palabra", "").strip()
+
+        if not url.startswith(("http://", "https://")):
+            url = "https://" + url
+
+        if not es_url_segura(url):
+            resultado = {
+                "tipo": "error",
+                "titulo": "Dirección bloqueada o no válida",
+                "mensaje": "Por seguridad (protección anti-SSRF), esa URL no está permitida o no resuelve a una IP pública."
+            }
+        elif len(palabra) < 3 or len(palabra) > 80:
+            resultado = {
+                "tipo": "warning",
+                "titulo": "Palabra clave no válida",
+                "mensaje": "La palabra clave debe tener entre 3 y 80 caracteres."
+            }
+        else:
+            try:
+                inicio = time.time()
+                contenido_html, error = obtener_html_seguro(url)
+                tiempo_ms = int((time.time() - inicio) * 1000)
+
+                if error:
+                    resultado = {
+                        "tipo": "error",
+                        "titulo": "No se pudo acceder a la web",
+                        "mensaje": error,
+                        "tiempo_ms": tiempo_ms
+                    }
+                else:
+                    soup = BeautifulSoup(contenido_html, "html.parser")
+                    texto = soup.get_text(" ", strip=True)
+                    texto_lower = texto.lower()
+                    palabra_lower = palabra.lower()
+
+                    if palabra_lower in texto_lower:
+                        idx = texto_lower.find(palabra_lower)
+                        inicio_ctx = max(0, idx - 60)
+                        fin_ctx = min(len(texto), idx + len(palabra) + 60)
+                        contexto = texto[inicio_ctx:fin_ctx]
+                        resultado = {
+                            "tipo": "ok",
+                            "titulo": "¡Palabra clave encontrada!",
+                            "mensaje": f"VigiaWeb leyó la página correctamente en {tiempo_ms} ms y la palabra ya está presente.",
+                            "contexto": f"...{contexto}...",
+                            "tiempo_ms": tiempo_ms
+                        }
+                    else:
+                        resultado = {
+                            "tipo": "info",
+                            "titulo": "Web accesible, palabra no encontrada",
+                            "mensaje": f"VigiaWeb puede leer la página sin problema ({tiempo_ms} ms), pero '{palabra}' todavía no aparece. Es ideal para crear una alerta.",
+                            "tiempo_ms": tiempo_ms
+                        }
+            except Exception:
+                resultado = {
+                    "tipo": "error",
+                    "titulo": "Error al conectar con la web",
+                    "mensaje": "La página tardó demasiado en responder o bloquea peticiones automáticas."
+                }
+
+    return render_template("comprobar.html", resultado=resultado, url=url, palabra=palabra)
+
+
 @app.route("/eliminar/<int:tarea_id>", methods=["POST"])
 def eliminar(tarea_id):
     p = ph()
