@@ -22,6 +22,9 @@
         .alert.warning { background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; }
         .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 24px; box-shadow: 0 1px 3px rgba(0,0,0,0.04); margin-bottom: 28px; }
         .card h2 { margin: 0 0 18px; font-size: 18px; }
+        .card-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; gap: 12px; }
+        .card-head h2 { margin: 0; }
+        .live-badge { font-size: 12px; color: #047857; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 4px 10px; border-radius: 99px; font-weight: 600; }
         .form-group { margin-bottom: 14px; }
         label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; color: #334155; }
         input { width: 100%; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 14px; box-sizing: border-box; }
@@ -85,8 +88,85 @@
     </div>
 
     <div class="card">
-        <h2>Tus alertas activas</h2>
-        {% if tareas %}
+        <div class="card-head">
+            <h2>Tus alertas activas</h2>
+            <span class="live-badge">● Auto-actualización</span>
+        </div>
+        <div id="lista-tareas">
+            {% if tareas %}
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Web</th>
+                            <th>Palabra</th>
+                            <th>Estado</th>
+                            <th>Acción</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for id, url, palabra, email, estado in tareas %}
+                        <tr>
+                            <td><a href="{{ url }}" target="_blank" rel="noopener noreferrer" style="color: #2563eb; text-decoration: none;">{{ url }}</a></td>
+                            <td><strong>{{ palabra }}</strong></td>
+                            <td>{{ estado }}</td>
+                            <td>
+                                <form method="POST" action="{{ url_for('eliminar', tarea_id=id) }}" style="margin: 0;">
+                                    <button type="submit" class="btn-delete">Eliminar</button>
+                                </form>
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            {% else %}
+                <div class="empty">Todavía no tienes alertas activas en esta sesión. Crea la primera arriba.</div>
+            {% endif %}
+        </div>
+    </div>
+</div>
+
+<script>
+function escaparHtml(texto) {
+    return String(texto)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
+
+async function actualizarTareas() {
+    try {
+        const resp = await fetch("{{ url_for('api_tareas') }}");
+        if (!resp.ok) return;
+        const tareas = await resp.json();
+        const contenedor = document.getElementById("lista-tareas");
+        if (!contenedor) return;
+
+        if (tareas.length === 0) {
+            contenedor.innerHTML = '<div class="empty">Todavía no tienes alertas activas en esta sesión. Crea la primera arriba.</div>';
+            return;
+        }
+
+        const filas = tareas.map(t => {
+            const urlSegura = escaparHtml(t.url);
+            const palabraSegura = escaparHtml(t.palabra);
+            const estadoSeguro = escaparHtml(t.estado);
+            return `
+                <tr>
+                    <td><a href="${urlSegura}" target="_blank" rel="noopener noreferrer" style="color: #2563eb; text-decoration: none;">${urlSegura}</a></td>
+                    <td><strong>${palabraSegura}</strong></td>
+                    <td>${estadoSeguro}</td>
+                    <td>
+                        <form method="POST" action="/eliminar/${Number(t.id)}" style="margin: 0;">
+                            <button type="submit" class="btn-delete">Eliminar</button>
+                        </form>
+                    </td>
+                </tr>
+            `;
+        }).join("");
+
+        contenedor.innerHTML = `
             <table>
                 <thead>
                     <tr>
@@ -96,26 +176,16 @@
                         <th>Acción</th>
                     </tr>
                 </thead>
-                <tbody>
-                    {% for id, url, palabra, email, estado in tareas %}
-                    <tr>
-                        <td><a href="{{ url }}" target="_blank" rel="noopener noreferrer" style="color: #2563eb; text-decoration: none;">{{ url }}</a></td>
-                        <td><strong>{{ palabra }}</strong></td>
-                        <td>{{ estado }}</td>
-                        <td>
-                            <form method="POST" action="{{ url_for('eliminar', tarea_id=id) }}" style="margin: 0;">
-                                <button type="submit" class="btn-delete">Eliminar</button>
-                            </form>
-                        </td>
-                    </tr>
-                    {% endfor %}
-                </tbody>
+                <tbody>${filas}</tbody>
             </table>
-        {% else %}
-            <div class="empty">Todavía no tienes alertas activas en esta sesión. Crea la primera arriba.</div>
-        {% endif %}
-    </div>
-</div>
+        `;
+    } catch (e) {
+        console.log("Esperando próxima actualización...");
+    }
+}
+
+setInterval(actualizarTareas, 15000);
+</script>
 
 </body>
 </html>
