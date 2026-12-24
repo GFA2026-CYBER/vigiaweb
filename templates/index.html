@@ -46,6 +46,7 @@
     <div class="links">
         <a href="{{ url_for('index') }}" class="active">Inicio</a>
         <a href="{{ url_for('comprobar') }}">Escáner rápido</a>
+        <a href="{{ url_for('historial') }}">Historial</a>
         <a href="{{ url_for('estado') }}">Estado del sistema</a>
     </div>
 </nav>
@@ -111,7 +112,7 @@
                 </tbody>
             </table>
         {% else %}
-            <div class="empty">Todavía no tienes alertas en esta sesión. Crea la primera arriba.</div>
+            <div class="empty">Todavía no tienes alertas activas en esta sesión. Crea la primera arriba.</div>
         {% endif %}
     </div>
 </div>
