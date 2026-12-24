@@ -1,4 +1,3 @@
-
 import html
 import ipaddress
 import os
@@ -38,7 +37,11 @@ SENDER_EMAIL = os.environ.get("SENDER_EMAIL")
 historial_ips = defaultdict(list)
 MAX_ALERTAS_POR_HORA = 5
 MAX_TAREAS_GLOBALES = 50
+
+# Estado real del motor en memoria
 ultima_revision = "Iniciando motor..."
+ultima_revision_ts = None
+ultimo_error_motor = None
 
 
 def get_db():
@@ -189,7 +192,7 @@ def enviar_correo_brevo(destinatario, url, palabra):
 
 
 def revisar_webs():
-    global ultima_revision
+    global ultima_revision, ultima_revision_ts, ultimo_error_motor
     p = ph()
     while True:
         try:
@@ -232,7 +235,10 @@ def revisar_webs():
             conn.commit()
             conn.close()
             ultima_revision = datetime.now().strftime("%H:%M:%S")
+            ultima_revision_ts = time.time()
+            ultimo_error_motor = None
         except Exception as e:
+            ultimo_error_motor = str(e)
             print(f"Error en el bucle vigilante: {e}")
 
         time.sleep(60)
@@ -310,15 +316,47 @@ def index():
 
 @app.route("/estado")
 def estado():
-    conn = get_db()
-    c = conn.cursor()
-    c.execute("SELECT COUNT(*) FROM tareas WHERE notificado = 0")
-    activas = c.fetchone()[0]
-    c.execute("SELECT COUNT(*) FROM tareas WHERE notificado = 1")
-    completadas = c.fetchone()[0]
-    conn.close()
-
+    bd_ok = True
+    activas = 0
+    completadas = 0
     tipo_bd = "PostgreSQL (Persistente)" if USAR_POSTGRES else "SQLite (Local)"
+
+    try:
+        conn = get_db()
+        c = conn.cursor()
+        c.execute("SELECT COUNT(*) FROM tareas WHERE notificado = 0")
+        activas = c.fetchone()[0]
+        c.execute("SELECT COUNT(*) FROM tareas WHERE notificado = 1")
+        completadas = c.fetchone()[0]
+        conn.close()
+    except Exception:
+        bd_ok = False
+
+    brevo_ok = bool(BREVO_API_KEY and SENDER_EMAIL)
+    segundos_desde_revision = (time.time() - ultima_revision_ts) if ultima_revision_ts else None
+
+    # Lógica real de semáforo: ok (verde) / warning (amarillo) / error (rojo)
+    if not bd_ok or ultimo_error_motor:
+        nivel_estado = "error"
+        titulo_estado = "Incidencia detectada en el sistema"
+        detalle_estado = "Hay un problema con la base de datos o el motor de vigilancia."
+    elif segundos_desde_revision is not None and segundos_desde_revision > 300:
+        nivel_estado = "error"
+        titulo_estado = "Motor de vigilancia detenido"
+        detalle_estado = f"Han pasado {int(segundos_desde_revision // 60)} min desde el último escaneo."
+    elif (segundos_desde_revision is not None and segundos_desde_revision > 180) or activas >= int(MAX_TAREAS_GLOBALES * 0.9) or not brevo_ok:
+        nivel_estado = "warning"
+        titulo_estado = "Sistema operativo con avisos"
+        if not brevo_ok:
+            detalle_estado = "Faltan las credenciales de Brevo API para el envío de correos."
+        elif activas >= int(MAX_TAREAS_GLOBALES * 0.9):
+            detalle_estado = "Capacidad global de alertas cerca del límite."
+        else:
+            detalle_estado = f"Último escaneo con retraso ({int(segundos_desde_revision // 60)} min)."
+    else:
+        nivel_estado = "ok"
+        titulo_estado = "Todos los sistemas operativos"
+        detalle_estado = f"Último escaneo del motor: {ultima_revision} (revisión automática cada 60 s)"
 
     return render_template(
         "estado.html",
@@ -326,7 +364,12 @@ def estado():
         completadas=completadas,
         ultima_revision=ultima_revision,
         tipo_bd=tipo_bd,
+        bd_ok=bd_ok,
+        brevo_ok=brevo_ok,
         max_globales=MAX_TAREAS_GLOBALES,
+        nivel_estado=nivel_estado,
+        titulo_estado=titulo_estado,
+        detalle_estado=detalle_estado,
     )
 
 
@@ -356,5 +399,3 @@ hilo.start()
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port)
-
-
