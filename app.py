@@ -9,6 +9,7 @@ import sqlite3
 import threading
 import time
 from collections import defaultdict
+from datetime import datetime
 from urllib.parse import urljoin, urlparse
 import requests
 from bs4 import BeautifulSoup
@@ -37,6 +38,7 @@ SENDER_EMAIL = os.environ.get("SENDER_EMAIL")
 historial_ips = defaultdict(list)
 MAX_ALERTAS_POR_HORA = 5
 MAX_TAREAS_GLOBALES = 50
+ultima_revision = "Iniciando motor..."
 
 
 def get_db():
@@ -187,6 +189,7 @@ def enviar_correo_brevo(destinatario, url, palabra):
 
 
 def revisar_webs():
+    global ultima_revision
     p = ph()
     while True:
         try:
@@ -228,6 +231,7 @@ def revisar_webs():
                     )
             conn.commit()
             conn.close()
+            ultima_revision = datetime.now().strftime("%H:%M:%S")
         except Exception as e:
             print(f"Error en el bucle vigilante: {e}")
 
@@ -304,6 +308,28 @@ def index():
     return render_template("index.html", tareas=tareas)
 
 
+@app.route("/estado")
+def estado():
+    conn = get_db()
+    c = conn.cursor()
+    c.execute("SELECT COUNT(*) FROM tareas WHERE notificado = 0")
+    activas = c.fetchone()[0]
+    c.execute("SELECT COUNT(*) FROM tareas WHERE notificado = 1")
+    completadas = c.fetchone()[0]
+    conn.close()
+
+    tipo_bd = "PostgreSQL (Persistente)" if USAR_POSTGRES else "SQLite (Local)"
+
+    return render_template(
+        "estado.html",
+        activas=activas,
+        completadas=completadas,
+        ultima_revision=ultima_revision,
+        tipo_bd=tipo_bd,
+        max_globales=MAX_TAREAS_GLOBALES,
+    )
+
+
 @app.route("/eliminar/<int:tarea_id>", methods=["POST"])
 def eliminar(tarea_id):
     p = ph()
@@ -330,3 +356,5 @@ hilo.start()
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port)
+
+
