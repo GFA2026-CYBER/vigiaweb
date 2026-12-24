@@ -305,13 +305,32 @@ def index():
         conn = get_db()
         c = conn.cursor()
         c.execute(
-            f"SELECT id, url, palabra_clave, email, estado FROM tareas WHERE token IN ({placeholders}) ORDER BY id DESC",
+            f"SELECT id, url, palabra_clave, email, estado FROM tareas WHERE token IN ({placeholders}) AND notificado = 0 ORDER BY id DESC",
             tuple(mis_tokens)
         )
         tareas = c.fetchall()
         conn.close()
 
     return render_template("index.html", tareas=tareas)
+
+
+@app.route("/historial")
+def historial():
+    p = ph()
+    mis_tokens = session.get("mis_tokens", [])
+    tareas = []
+    if mis_tokens:
+        placeholders = ",".join([p] * len(mis_tokens))
+        conn = get_db()
+        c = conn.cursor()
+        c.execute(
+            f"SELECT id, url, palabra_clave, email, estado FROM tareas WHERE token IN ({placeholders}) AND notificado = 1 ORDER BY id DESC",
+            tuple(mis_tokens)
+        )
+        tareas = c.fetchall()
+        conn.close()
+
+    return render_template("historial.html", tareas=tareas)
 
 
 @app.route("/estado")
@@ -450,8 +469,11 @@ def comprobar():
 def eliminar(tarea_id):
     p = ph()
     mis_tokens = session.get("mis_tokens", [])
+    origen = request.args.get("origen", "index")
+    destino = "historial" if origen == "historial" else "index"
+
     if not mis_tokens:
-        return redirect(url_for("index"))
+        return redirect(url_for(destino))
 
     placeholders = ",".join([p] * len(mis_tokens))
     conn = get_db()
@@ -462,7 +484,7 @@ def eliminar(tarea_id):
     )
     conn.commit()
     conn.close()
-    return redirect(url_for("index"))
+    return redirect(url_for(destino))
 
 
 init_db()
