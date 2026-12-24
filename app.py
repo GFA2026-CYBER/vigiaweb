@@ -12,7 +12,7 @@ from datetime import datetime
 from urllib.parse import urljoin, urlparse
 import requests
 from bs4 import BeautifulSoup
-from flask import Flask, render_template, request, redirect, url_for, flash, session
+from flask import Flask, render_template, request, redirect, url_for, flash, session, jsonify
 
 try:
     import psycopg2
@@ -312,6 +312,30 @@ def index():
         conn.close()
 
     return render_template("index.html", tareas=tareas)
+
+
+@app.route("/api/tareas")
+def api_tareas():
+    """Endpoint JSON para actualizar la tabla de alertas activas en tiempo real sin recargar."""
+    p = ph()
+    mis_tokens = session.get("mis_tokens", [])
+    if not mis_tokens:
+        return jsonify([])
+
+    placeholders = ",".join([p] * len(mis_tokens))
+    conn = get_db()
+    c = conn.cursor()
+    c.execute(
+        f"SELECT id, url, palabra_clave, estado FROM tareas WHERE token IN ({placeholders}) AND notificado = 0 ORDER BY id DESC",
+        tuple(mis_tokens)
+    )
+    filas = c.fetchall()
+    conn.close()
+
+    return jsonify([
+        {"id": r[0], "url": r[1], "palabra": r[2], "estado": r[3]}
+        for r in filas
+    ])
 
 
 @app.route("/historial")
