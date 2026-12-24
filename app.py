@@ -14,10 +14,22 @@ import requests
 from bs4 import BeautifulSoup
 from flask import Flask, render_template, request, redirect, url_for, flash, session
 
+try:
+    import psycopg2
+except ImportError:
+    psycopg2 = None
+
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", os.urandom(24))
 
 DB_PATH = "vigilante.db"
+DATABASE_URL = os.environ.get("DATABASE_URL")
+USAR_POSTGRES = bool(DATABASE_URL and psycopg2 is not None)
+
+# Algunas plataformas antiguas devuelven "postgres://" y psycopg2 prefiere "postgresql://"
+if USAR_POSTGRES and DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+
 BREVO_API_KEY = os.environ.get("BREVO_API_KEY")
 SENDER_EMAIL = os.environ.get("SENDER_EMAIL")
 
@@ -28,29 +40,48 @@ MAX_TAREAS_GLOBALES = 50
 
 
 def get_db():
-    """Abre conexión a SQLite con espera de 15s para evitar bloqueos."""
+    """Conecta a PostgreSQL si existe DATABASE_URL en Render; si no, usa SQLite."""
+    if USAR_POSTGRES:
+        return psycopg2.connect(DATABASE_URL)
     return sqlite3.connect(DB_PATH, timeout=15)
+
+
+def ph():
+    """Devuelve el marcador de parámetro correcto (%s en PostgreSQL, ? en SQLite)."""
+    return "%s" if USAR_POSTGRES else "?"
 
 
 def init_db():
     conn = get_db()
     c = conn.cursor()
-    c.execute("""
-        CREATE TABLE IF NOT EXISTS tareas (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            url TEXT NOT NULL,
-            palabra_clave TEXT NOT NULL,
-            email TEXT NOT NULL,
-            estado TEXT DEFAULT 'Vigilando...',
-            notificado INTEGER DEFAULT 0,
-            token TEXT
-        )
-    """)
-    # Si ya tenías la base de datos creada antes sin la columna 'token', la añade sin borrar nada
-    try:
-        c.execute("ALTER TABLE tareas ADD COLUMN token TEXT")
-    except sqlite3.OperationalError:
-        pass
+    if USAR_POSTGRES:
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS tareas (
+                id SERIAL PRIMARY KEY,
+                url TEXT NOT NULL,
+                palabra_clave TEXT NOT NULL,
+                email TEXT NOT NULL,
+                estado TEXT DEFAULT 'Vigilando...',
+                notificado INTEGER DEFAULT 0,
+                token TEXT
+            )
+        """)
+    else:
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS tareas (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                url TEXT NOT NULL,
+                palabra_clave TEXT NOT NULL,
+                email TEXT NOT NULL,
+                estado TEXT DEFAULT 'Vigilando...',
+                notificado INTEGER DEFAULT 0,
+                token TEXT
+            )
+        """)
+        try:
+            c.execute("ALTER TABLE tareas ADD COLUMN token TEXT")
+        except sqlite3.OperationalError:
+            pass
     conn.commit()
     conn.close()
 
@@ -156,6 +187,7 @@ def enviar_correo_brevo(destinatario, url, palabra):
 
 
 def revisar_webs():
+    p = ph()
     while True:
         try:
             conn = get_db()
@@ -169,7 +201,7 @@ def revisar_webs():
 
                     if error:
                         c.execute(
-                            "UPDATE tareas SET estado = ?, notificado = 1 WHERE id = ?",
+                            f"UPDATE tareas SET estado = {p}, notificado = 1 WHERE id = {p}",
                             (error, tarea_id)
                         )
                         continue
@@ -181,17 +213,17 @@ def revisar_webs():
                         enviado = enviar_correo_brevo(email, url, palabra)
                         nuevo_estado = "¡Detectado y enviado por correo!" if enviado else "¡Detectado! (Error al enviar correo)"
                         c.execute(
-                            "UPDATE tareas SET estado = ?, notificado = 1 WHERE id = ?",
+                            f"UPDATE tareas SET estado = {p}, notificado = 1 WHERE id = {p}",
                             (nuevo_estado, tarea_id)
                         )
                     else:
                         c.execute(
-                            "UPDATE tareas SET estado = 'Vigilando (sin cambios)' WHERE id = ?",
+                            f"UPDATE tareas SET estado = 'Vigilando (sin cambios)' WHERE id = {p}",
                             (tarea_id,)
                         )
                 except Exception:
                     c.execute(
-                        "UPDATE tareas SET estado = 'Error al leer la web' WHERE id = ?",
+                        f"UPDATE tareas SET estado = 'Error al leer la web' WHERE id = {p}",
                         (tarea_id,)
                     )
             conn.commit()
@@ -204,6 +236,7 @@ def revisar_webs():
 
 @app.route("/", methods=["GET", "POST"])
 def index():
+    p = ph()
     if request.method == "POST":
         url = request.form.get("url", "").strip()
         palabra = request.form.get("palabra", "").strip()
@@ -212,7 +245,6 @@ def index():
         if not url.startswith(("http://", "https://")):
             url = "https://" + url
 
-        # 1. Validaciones primero (no gastan cupo si el usuario se equivoca al escribir)
         if not es_url_segura(url):
             flash("Por seguridad, esa dirección web no está permitida o no existe.", "warning")
             return redirect(url_for("index"))
@@ -225,7 +257,6 @@ def index():
             flash("Introduce un correo electrónico válido.", "warning")
             return redirect(url_for("index"))
 
-        # 2. Comprobación de límite por IP (solo cuando los datos son válidos)
         ip_cliente = request.headers.get("X-Forwarded-For", request.remote_addr).split(",")[0].strip()
         if not ip_puede_crear_alerta(ip_cliente):
             flash("Has alcanzado el límite de 5 alertas válidas por hora. Espera un poco antes de añadir más.", "warning")
@@ -241,16 +272,14 @@ def index():
             flash("El servidor está al máximo de capacidad ahora mismo. Inténtalo más tarde.", "warning")
             return redirect(url_for("index"))
 
-        # Creamos un código secreto único para esta alerta
         token_tarea = secrets.token_urlsafe(16)
         c.execute(
-            "INSERT INTO tareas (url, palabra_clave, email, token) VALUES (?, ?, ?, ?)",
+            f"INSERT INTO tareas (url, palabra_clave, email, token) VALUES ({p}, {p}, {p}, {p})",
             (url, palabra, email, token_tarea)
         )
         conn.commit()
         conn.close()
 
-        # Guardamos ese código en la sesión privada del navegador del usuario
         mis_tokens = session.get("mis_tokens", [])
         mis_tokens.append(token_tarea)
         session["mis_tokens"] = mis_tokens
@@ -259,16 +288,15 @@ def index():
         flash("Vigilancia añadida. Recibirás un correo en cuanto aparezca.", "success")
         return redirect(url_for("index"))
 
-    # Al cargar la página, solo buscamos las alertas cuyos códigos estén en el navegador de ESTE usuario
     mis_tokens = session.get("mis_tokens", [])
     tareas = []
     if mis_tokens:
-        placeholders = ",".join("?" * len(mis_tokens))
+        placeholders = ",".join([p] * len(mis_tokens))
         conn = get_db()
         c = conn.cursor()
         c.execute(
             f"SELECT id, url, palabra_clave, email, estado FROM tareas WHERE token IN ({placeholders}) ORDER BY id DESC",
-            mis_tokens
+            tuple(mis_tokens)
         )
         tareas = c.fetchall()
         conn.close()
@@ -278,17 +306,17 @@ def index():
 
 @app.route("/eliminar/<int:tarea_id>", methods=["POST"])
 def eliminar(tarea_id):
+    p = ph()
     mis_tokens = session.get("mis_tokens", [])
     if not mis_tokens:
         return redirect(url_for("index"))
 
-    placeholders = ",".join("?" * len(mis_tokens))
+    placeholders = ",".join([p] * len(mis_tokens))
     conn = get_db()
     c = conn.cursor()
-    # Solo borra la tarea si el ID y el código secreto del navegador coinciden
     c.execute(
-        f"DELETE FROM tareas WHERE id = ? AND token IN ({placeholders})",
-        [tarea_id] + mis_tokens
+        f"DELETE FROM tareas WHERE id = {p} AND token IN ({placeholders})",
+        tuple([tarea_id] + mis_tokens)
     )
     conn.commit()
     conn.close()
