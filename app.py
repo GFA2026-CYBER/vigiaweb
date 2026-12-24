@@ -3,15 +3,16 @@ import html
 import ipaddress
 import os
 import re
+import secrets
 import socket
 import sqlite3
 import threading
 import time
 from collections import defaultdict
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 import requests
 from bs4 import BeautifulSoup
-from flask import Flask, render_template, request, redirect, url_for, flash
+from flask import Flask, render_template, request, redirect, url_for, flash, session
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", os.urandom(24))
@@ -26,8 +27,13 @@ MAX_ALERTAS_POR_HORA = 5
 MAX_TAREAS_GLOBALES = 50
 
 
+def get_db():
+    """Abre conexión a SQLite con espera de 15s para evitar bloqueos."""
+    return sqlite3.connect(DB_PATH, timeout=15)
+
+
 def init_db():
-    conn = sqlite3.connect(DB_PATH)
+    conn = get_db()
     c = conn.cursor()
     c.execute("""
         CREATE TABLE IF NOT EXISTS tareas (
@@ -36,9 +42,15 @@ def init_db():
             palabra_clave TEXT NOT NULL,
             email TEXT NOT NULL,
             estado TEXT DEFAULT 'Vigilando...',
-            notificado INTEGER DEFAULT 0
+            notificado INTEGER DEFAULT 0,
+            token TEXT
         )
     """)
+    # Si ya tenías la base de datos creada antes sin la columna 'token', la añade sin borrar nada
+    try:
+        c.execute("ALTER TABLE tareas ADD COLUMN token TEXT")
+    except sqlite3.OperationalError:
+        pass
     conn.commit()
     conn.close()
 
@@ -82,6 +94,29 @@ def es_url_segura(url):
         return False
 
 
+def obtener_html_seguro(url_inicial, max_saltos=3):
+    """Descarga la web siguiendo hasta 3 redirecciones, validando seguridad en cada salto."""
+    url_actual = url_inicial
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; VigiaWebBot/1.0)"}
+
+    for _ in range(max_saltos + 1):
+        if not es_url_segura(url_actual):
+            return None, "Bloqueada por seguridad"
+
+        r = requests.get(url_actual, headers=headers, timeout=10, allow_redirects=False)
+
+        if r.status_code in (301, 302, 303, 307, 308):
+            location = r.headers.get("Location")
+            if not location:
+                return None, "Redirección inválida"
+            url_actual = urljoin(url_actual, location)
+            continue
+
+        return r.text[:500_000], None
+
+    return None, "Demasiadas redirecciones"
+
+
 def enviar_correo_brevo(destinatario, url, palabra):
     if not BREVO_API_KEY or not SENDER_EMAIL:
         print("Faltan variables BREVO_API_KEY o SENDER_EMAIL en Render.")
@@ -123,32 +158,23 @@ def enviar_correo_brevo(destinatario, url, palabra):
 def revisar_webs():
     while True:
         try:
-            conn = sqlite3.connect(DB_PATH)
+            conn = get_db()
             c = conn.cursor()
             c.execute("SELECT id, url, palabra_clave, email FROM tareas WHERE notificado = 0")
             tareas = c.fetchall()
 
             for tarea_id, url, palabra, email in tareas:
-                if not es_url_segura(url):
-                    c.execute(
-                        "UPDATE tareas SET estado = 'Bloqueada por seguridad', notificado = 1 WHERE id = ?",
-                        (tarea_id,)
-                    )
-                    continue
-
                 try:
-                    headers = {"User-Agent": "Mozilla/5.0 (compatible; VigiaWebBot/1.0)"}
-                    r = requests.get(url, headers=headers, timeout=10, allow_redirects=False)
+                    contenido_html, error = obtener_html_seguro(url)
 
-                    if r.status_code in (301, 302, 303, 307, 308):
+                    if error:
                         c.execute(
-                            "UPDATE tareas SET estado = 'Redirección bloqueada (usa la URL final)', notificado = 1 WHERE id = ?",
-                            (tarea_id,)
+                            "UPDATE tareas SET estado = ?, notificado = 1 WHERE id = ?",
+                            (error, tarea_id)
                         )
                         continue
 
-                    contenido_recortado = r.text[:500_000]
-                    soup = BeautifulSoup(contenido_recortado, "html.parser")
+                    soup = BeautifulSoup(contenido_html, "html.parser")
                     texto = soup.get_text(" ", strip=True).lower()
 
                     if palabra.lower() in texto:
@@ -205,7 +231,7 @@ def index():
             flash("Has alcanzado el límite de 5 alertas válidas por hora. Espera un poco antes de añadir más.", "warning")
             return redirect(url_for("index"))
 
-        conn = sqlite3.connect(DB_PATH)
+        conn = get_db()
         c = conn.cursor()
         c.execute("SELECT COUNT(*) FROM tareas WHERE notificado = 0")
         activas = c.fetchone()[0]
@@ -215,30 +241,55 @@ def index():
             flash("El servidor está al máximo de capacidad ahora mismo. Inténtalo más tarde.", "warning")
             return redirect(url_for("index"))
 
+        # Creamos un código secreto único para esta alerta
+        token_tarea = secrets.token_urlsafe(16)
         c.execute(
-            "INSERT INTO tareas (url, palabra_clave, email) VALUES (?, ?, ?)",
-            (url, palabra, email)
+            "INSERT INTO tareas (url, palabra_clave, email, token) VALUES (?, ?, ?, ?)",
+            (url, palabra, email, token_tarea)
         )
         conn.commit()
         conn.close()
+
+        # Guardamos ese código en la sesión privada del navegador del usuario
+        mis_tokens = session.get("mis_tokens", [])
+        mis_tokens.append(token_tarea)
+        session["mis_tokens"] = mis_tokens
 
         registrar_alerta_ip(ip_cliente)
         flash("Vigilancia añadida. Recibirás un correo en cuanto aparezca.", "success")
         return redirect(url_for("index"))
 
-    conn = sqlite3.connect(DB_PATH)
-    c = conn.cursor()
-    c.execute("SELECT id, url, palabra_clave, email, estado FROM tareas ORDER BY id DESC")
-    tareas = c.fetchall()
-    conn.close()
+    # Al cargar la página, solo buscamos las alertas cuyos códigos estén en el navegador de ESTE usuario
+    mis_tokens = session.get("mis_tokens", [])
+    tareas = []
+    if mis_tokens:
+        placeholders = ",".join("?" * len(mis_tokens))
+        conn = get_db()
+        c = conn.cursor()
+        c.execute(
+            f"SELECT id, url, palabra_clave, email, estado FROM tareas WHERE token IN ({placeholders}) ORDER BY id DESC",
+            mis_tokens
+        )
+        tareas = c.fetchall()
+        conn.close()
+
     return render_template("index.html", tareas=tareas)
 
 
 @app.route("/eliminar/<int:tarea_id>", methods=["POST"])
 def eliminar(tarea_id):
-    conn = sqlite3.connect(DB_PATH)
+    mis_tokens = session.get("mis_tokens", [])
+    if not mis_tokens:
+        return redirect(url_for("index"))
+
+    placeholders = ",".join("?" * len(mis_tokens))
+    conn = get_db()
     c = conn.cursor()
-    c.execute("DELETE FROM tareas WHERE id = ?", (tarea_id,))
+    # Solo borra la tarea si el ID y el código secreto del navegador coinciden
+    c.execute(
+        f"DELETE FROM tareas WHERE id = ? AND token IN ({placeholders})",
+        [tarea_id] + mis_tokens
+    )
     conn.commit()
     conn.close()
     return redirect(url_for("index"))
