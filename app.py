@@ -357,6 +357,11 @@ def historial():
     return render_template("historial.html", tareas=tareas)
 
 
+@app.route("/guia")
+def guia():
+    return render_template("guia.html")
+
+
 @app.route("/estado")
 def estado():
     bd_ok = True
